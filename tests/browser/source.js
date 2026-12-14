@@ -268,6 +268,15 @@ export function runPythonDriverRuns(codes, spec) {
     .map((line) => JSON.parse(line));
 }
 
+/// The line a runner names beside an error's text, read from the suffix it
+/// ends the text with, " (line N)" or Python's " (line N, in name)": the
+/// expected value of the line field the runner gives beside that text, read
+/// from a test's literal rather than from the runner under test.
+export function errorLineOf(text) {
+  const match = text?.match(/ \(line (\d+)(?:, in [^()\n]*)?\)$/);
+  return match ? Number(match[1]) : undefined;
+}
+
 export function runPythonDriver(code, spec) {
   const command = pythonCommand();
   const probe = probeTool(command, "--version");

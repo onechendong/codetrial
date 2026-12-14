@@ -4,12 +4,18 @@ import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 
 import {
-  closeSetupCheck,
   FAKE_SPEECH_CAPTURE,
-  fakeLiveKit,
   launchChromium,
   startStaticServer,
 } from "./source.js";
+import {
+  codePacketCount,
+  countInputEvents,
+  editorState,
+  interviewPage,
+  replaceCode,
+  waitForLocations,
+} from "./diagnostic-navigation-fixture.js";
 
 let browser = null;
 let server = null;
@@ -86,116 +92,19 @@ function javaLocationsIn(source, names) {
   return reply;
 }
 
-async function interviewPage(
-  t,
-  language,
-  problem = "marquee-letter-tiles",
-  { connected = false } = {},
-) {
-  if (!browser) {
-    t.skip("playwright chromium unavailable");
-    return null;
-  }
-  const page = await browser.newPage();
-  const errors = [];
-  page.on("pageerror", (error) => errors.push(error.message));
-  if (connected) {
-    await page.addInitScript(fakeLiveKit({ startupReady: true }));
-    await page.route("**/vendor/livekit-client.js", (route) =>
-      route.fulfill({ contentType: "text/javascript", body: "" }),
-    );
-    await page.route("**/api/token", (route) =>
-      route.fulfill({
-        contentType: "application/json",
-        body: JSON.stringify({
-          serverUrl: "wss://fake.invalid",
-          token: "token",
-          durationMin: 10,
-        }),
-      }),
-    );
-  }
-  await page.goto(
-    `${base}/interview.html?problem=${problem}&language=${language}`,
-    { waitUntil: "domcontentloaded" },
-  );
-  // The first judge case's input, shown once the page has loaded the judge,
-  // is the readiness signal. This wait has timed out at Playwright's 30 s
-  // default on a busy gate; 120 s is headroom, not a measured load time.
-  await page.waitForFunction(
-    () => document.querySelector("#candidate-case-input").placeholder !== "",
-    undefined,
-    { timeout: 120_000 },
-  );
-  if (connected) {
-    await page.getByRole("button", { name: "Play test tone" }).click();
-    await page.getByRole("button", { name: "I heard it" }).click();
-    await page.waitForFunction(
-      () => !document.querySelector("#audio-check-join").disabled,
-    );
-    await page.click("#audio-check-join");
-    await page.waitForFunction(() =>
-      (window.__published || []).some((item) => item.topic === "code_update"),
-    );
-  } else {
-    await closeSetupCheck(page);
-  }
-  assert.equal(await page.locator("#language-select").inputValue(), language);
-  return { page, errors };
-}
-
-async function replaceCode(page, code) {
-  return page.evaluate((value) => {
-    const editor = document.querySelector("#editor");
-    const before = editor.value;
-    editor.value = value;
-    editor.setSelectionRange(value.length, value.length);
-    editor.dispatchEvent(new Event("input", { bubbles: true }));
-    return before;
-  }, code);
-}
-
-const editorState = (page) =>
-  page.evaluate(() => {
-    const editor = document.querySelector("#editor");
-    return {
-      value: editor.value,
-      start: editor.selectionStart,
-      end: editor.selectionEnd,
-      focused: document.activeElement === editor,
-      activeLine: document
-        .querySelector(".editor-stack")
-        .style.getPropertyValue("--active-line"),
-      scrolls: [
-        editor.scrollTop,
-        document.querySelector("#editor-highlight").scrollTop,
-        document.querySelector("#editor-lines").scrollTop,
-      ],
-      inputEvents: Number(editor.dataset.navigationInputEvents || 0),
-    };
-  });
-
-const codePacketCount = (page) =>
-  page.evaluate(
-    () =>
-      (window.__published || []).filter((item) => item.topic === "code_update")
-        .length,
-  );
-
-async function waitForLocations(page, count) {
-  await page.waitForFunction(
-    (expected) =>
-      document.querySelectorAll("[data-diagnostic-line]").length === expected,
-    count,
-  );
-}
-
 test("multiple C diagnostics navigate by keyboard without editing or publishing code", async (t) => {
   compilerReply = (source) =>
     locationsIn(source, ["missing_first", "missing_second"]);
-  const context = await interviewPage(t, "c", "marquee-letter-tiles", {
-    connected: true,
-  });
+  const context = await interviewPage(
+    browser,
+    base,
+    t,
+    "c",
+    "marquee-letter-tiles",
+    {
+      connected: true,
+    },
+  );
   if (!context) return;
   const { page, errors } = context;
   try {
@@ -209,15 +118,7 @@ test("multiple C diagnostics navigate by keyboard without editing or publishing 
       "}",
     ].join("\n");
     const starter = await replaceCode(page, code);
-    await page.evaluate(() => {
-      const editor = document.querySelector("#editor");
-      editor.dataset.navigationInputEvents = "0";
-      editor.addEventListener("input", () => {
-        editor.dataset.navigationInputEvents = String(
-          Number(editor.dataset.navigationInputEvents) + 1,
-        );
-      });
-    });
+    await countInputEvents(page);
 
     await page.click("#run-tests");
     await waitForLocations(page, 2);
@@ -304,7 +205,7 @@ test("Java locations without columns use the pending run snapshot and newer runs
     await held;
     return javaLocationsIn(source, ["missing_first", "missing_second"]);
   };
-  const context = await interviewPage(t, "java");
+  const context = await interviewPage(browser, base, t, "java");
   if (!context) return;
   const { page, errors } = context;
   try {

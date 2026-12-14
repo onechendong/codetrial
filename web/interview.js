@@ -4853,14 +4853,14 @@ function renderResults(summary, contentOnly = false) {
   });
 }
 
+/// The snapshot facts a result's locations are checked against: a compiler's
+/// verified locations, or for Python and JavaScript only the line count, since
+/// their runners name an error's line in a field of its own.
 function diagnosticContext(summary, snapshot) {
-  if (
-    !snapshot ||
-    !COMPILED_LANGUAGES.includes(snapshot.language) ||
-    summary.diagnostic?.category !== "other"
-  )
-    return null;
+  if (!snapshot) return null;
   const lineCount = snapshot.code.split("\n").length;
+  if (!COMPILED_LANGUAGES.includes(snapshot.language)) return { lineCount };
+  if (summary.diagnostic?.category !== "other") return null;
   return {
     lineCount,
     locations: compilerDiagnosticLocations(summary.setupError, lineCount),
@@ -4877,9 +4877,19 @@ function navigateToDiagnostic(location) {
     currentCode() !== snapshot.code ||
     state.language !== snapshot.language
   ) {
-    if (status)
+    if (status) {
       status.textContent =
         "Code or language has changed. Run tests again to navigate to this location.";
+      // Said under the pressed output: the results scroll inside their
+      // drawer, and after every row the message could sit out of view. Only
+      // the drawer scrolls, and only as far as the message needs, so the
+      // pressed row stays in view and the page stays where it was.
+      location.closest("pre")?.after(status);
+      const past =
+        status.getBoundingClientRect().bottom -
+        nodes.resultsBody.getBoundingClientRect().bottom;
+      if (past > 0) nodes.resultsBody.scrollTop += past;
+    }
     return;
   }
   const line = Number(location.dataset.diagnosticLine);

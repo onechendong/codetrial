@@ -1,6 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { launchChromium, startStaticServer } from "./source.js";
+import { errorLineOf, launchChromium, startStaticServer } from "./source.js";
 import { ERROR_LENGTH, ERROR_NAME_WIDTH } from "../../web/runners.js";
 
 // U+1F600 takes two UTF-16 units, so a cut can fall inside it.
@@ -410,6 +410,55 @@ function matchDisputedCharge(nums, target) {
     error: "custom text (line 7)",
   },
   {
+    name: "a frame at line 0 is passed over for the next one",
+    code: `function matchDisputedCharge(nums, target) {
+  const error = new Error("x");
+  error.stack = "Error: x\\n    at " + self.location.href + ":0:1\\n    at " + self.location.href + ":3:5";
+  throw error;
+}
+`,
+    error: "Error: x (line 3)",
+  },
+  {
+    // Call sites of the code's own, whose line is no number: posting one back
+    // to the page would fail the whole run, so the case fails alone, even with
+    // the worker's Number.isSafeInteger replaced first.
+    name: "a stack of made-up call sites with a line that is not a number names none",
+    code: `Number.isSafeInteger = () => true;
+function matchDisputedCharge(nums, target) {
+  if (nums.length === 4)
+    throw {
+      stack: [
+        {
+          getFileName: () => self.location.href,
+          getLineNumber: () => ({ valueOf: () => 1 }),
+        },
+      ],
+    };
+  return [0, 1];
+}
+`,
+    error: "[object Object]",
+    second: true,
+  },
+  {
+    name: "a thrown string that reads like a location names no line",
+    code: `function matchDisputedCharge(nums, target) {
+  throw "boom (line 99)";
+}
+`,
+    error: "boom (line 99)",
+    line: null,
+  },
+  {
+    name: "an error whose message reads like a location names the runner's line",
+    code: `function matchDisputedCharge(nums, target) {
+  throw new Error("boom (line 99)");
+}
+`,
+    error: "Error: boom (line 99) (line 2)",
+  },
+  {
     name: "a throw from the runner's own top level names no line",
     code: `"use strict";
 Object.defineProperty(self, "__codetrialEntry", { value: null });
@@ -632,6 +681,8 @@ for (const {
   code,
   error,
   setupError,
+  // A fixture whose message only reads like a location sets `line: null`.
+  line = errorLineOf(error ?? setupError),
   second,
   passes,
 } of javascript) {
@@ -649,6 +700,14 @@ for (const {
       );
       assert.equal(summary.setupError, setupError);
       if (error !== undefined) assert.equal(summary.cases[0].error, error);
+      // The line is a field of its own, so a message cannot make one up.
+      assert.equal(
+        setupError === undefined
+          ? summary.cases[0].errorLine
+          : summary.setupErrorLine,
+        // No line leaves the field out, rather than set to nothing.
+        line ?? undefined,
+      );
       if (second) assert.equal(summary.cases[1].pass, true);
       if (passes) assert.equal(summary.cases[0].pass, true);
     } finally {
@@ -656,6 +715,52 @@ for (const {
     }
   });
 }
+
+test("a line the worker reports is kept only as a positive integer", async (t) => {
+  if (!browser) return t.skip("playwright chromium unavailable");
+  const page = await browser.newPage();
+  try {
+    await page.goto(`${base}/observer.html`);
+    // The candidate's code shares the worker and can post a reply of its own,
+    // so the page takes the line only in the one shape a runner gives it.
+    const kept = await page.evaluate(async () => {
+      const { runBrowserTests } = await import("/runners.js");
+      const run = async (reply) => {
+        self.Worker = class {
+          postMessage() {
+            setTimeout(() => this.onmessage({ data: reply }));
+          }
+          terminate() {}
+        };
+        return runBrowserTests(
+          "runtime-error-lines",
+          "function matchDisputedCharge(nums, target) {}\n",
+          "javascript",
+        );
+      };
+      const values = [2, "2", 0, -1, 2.5, null, true];
+      const cases = [];
+      const setups = [];
+      for (const value of values) {
+        const error = "Error: x (line 2)";
+        const ran = await run({
+          results: [
+            { error, errorLine: value, timeMs: 0 },
+            { actual: [0, 1], timeMs: 0 },
+          ],
+        });
+        cases.push(ran.cases[0].errorLine ?? "none");
+        const setup = await run({ setupError: error, setupErrorLine: value });
+        setups.push(setup.setupErrorLine ?? "none");
+      }
+      return { cases, setups };
+    });
+    const expected = [2, "none", "none", "none", "none", "none", "none"];
+    assert.deepEqual(kept, { cases: expected, setups: expected });
+  } finally {
+    await page.close();
+  }
+});
 
 test("an uncaught error event with no line names none", async (t) => {
   if (!browser) return t.skip("playwright chromium unavailable");
